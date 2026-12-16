@@ -1,0 +1,317 @@
+{
+  "info": {
+    "name": "Poseidon - Tarifas",
+    "description": "Coleccion de la lambda de tarifas. Importar tambien poseidon.postman_environment.json y completar refreshToken (ver README). El ID token se renueva solo. Crear, editar y cerrar exigen rol admin. Variables: clienteId (cliente activo), tarifaId (para las peticiones 5 a 7).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{idToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Renueva el ID token automaticamente con el refresh token (Cognito REFRESH_TOKEN_AUTH).",
+          "const exp = Number(pm.environment.get('idTokenExp') || 0);",
+          "const vigente = pm.environment.get('idToken') && Date.now() < exp - 60000;",
+          "if (!vigente) {",
+          "  if (!pm.environment.get('refreshToken')) {",
+          "    console.error('Falta la variable de entorno refreshToken (ver README, seccion Postman).');",
+          "  } else {",
+          "    pm.sendRequest({",
+          "      url: 'https://cognito-idp.' + pm.environment.get('region') + '.amazonaws.com/',",
+          "      method: 'POST',",
+          "      header: {",
+          "        'Content-Type': 'application/x-amz-json-1.1',",
+          "        'X-Amz-Target': 'AWSCognitoIdentityProviderService.InitiateAuth'",
+          "      },",
+          "      body: { mode: 'raw', raw: JSON.stringify({",
+          "        AuthFlow: 'REFRESH_TOKEN_AUTH',",
+          "        ClientId: pm.environment.get('clientId'),",
+          "        AuthParameters: { REFRESH_TOKEN: pm.environment.get('refreshToken') }",
+          "      }) }",
+          "    }, function (err, res) {",
+          "      if (err || res.code !== 200) {",
+          "        console.error('No se pudo renovar el token:', err || res.text());",
+          "      } else {",
+          "        const r = res.json().AuthenticationResult;",
+          "        pm.environment.set('idToken', r.IdToken);",
+          "        pm.environment.set('idTokenExp', String(Date.now() + r.ExpiresIn * 1000));",
+          "      }",
+          "    });",
+          "  }",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Listar tarifas",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/tarifas?pageSize=20&pageNumber=1",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "tarifas"
+          ],
+          "query": [
+            {
+              "key": "pageSize",
+              "value": "20"
+            },
+            {
+              "key": "pageNumber",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "2. Tarifas vigentes de una ruta",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/tarifas?pageSize=20&pageNumber=1&clienteId={{clienteId}}&origenMunicipio=11001000&destinoMunicipio=05001000&vigenteEn=2026-12-16",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "tarifas"
+          ],
+          "query": [
+            {
+              "key": "pageSize",
+              "value": "20"
+            },
+            {
+              "key": "pageNumber",
+              "value": "1"
+            },
+            {
+              "key": "clienteId",
+              "value": "{{clienteId}}"
+            },
+            {
+              "key": "origenMunicipio",
+              "value": "11001000"
+            },
+            {
+              "key": "destinoMunicipio",
+              "value": "05001000"
+            },
+            {
+              "key": "vigenteEn",
+              "value": "2026-12-16"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "3. Crear tarifa (admin)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/tarifas",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "tarifas"
+          ],
+          "query": []
+        },
+        "description": "REEMPLAZAR valorFlete por el valor pactado: este ejemplo NO contiene un valor real. El cliente debe existir y estar activo; los municipios deben existir en el catalogo (hoy vacio: dara 400). Responde 409 si la vigencia se traslapa con otra tarifa del mismo cliente, ruta y configuracion.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"clienteId\": \"{{clienteId}}\",\n  \"origenMunicipio\": \"11001000\",\n  \"destinoMunicipio\": \"05001000\",\n  \"valorFlete\": 0,\n  \"unidadCobro\": \"VIAJE\",\n  \"vigenteDesde\": \"2026-01-01\"\n}"
+        }
+      }
+    },
+    {
+      "name": "4. Cotizar una ruta",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/tarifas/cotizar",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "tarifas",
+            "cotizar"
+          ],
+          "query": []
+        },
+        "description": "No escribe nada. 404 si no hay tarifa vigente para la ruta en esa fecha.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"clienteId\": \"{{clienteId}}\",\n  \"origenMunicipio\": \"11001000\",\n  \"destinoMunicipio\": \"05001000\",\n  \"fecha\": \"2026-12-16\"\n}"
+        }
+      }
+    },
+    {
+      "name": "5. Obtener tarifa",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/tarifas/{{tarifaId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "tarifas",
+            "{{tarifaId}}"
+          ],
+          "query": []
+        }
+      }
+    },
+    {
+      "name": "6. Editar tarifa (admin)",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/tarifas/{{tarifaId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "tarifas",
+            "{{tarifaId}}"
+          ],
+          "query": []
+        },
+        "description": "REEMPLAZAR valorFlete por el valor real. Solo se pueden editar valorFlete, unidadCobro y vigenteHasta.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"valorFlete\": 0\n}"
+        }
+      }
+    },
+    {
+      "name": "7. Cerrar vigencia (admin; no borra)",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/tarifas/{{tarifaId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "tarifas",
+            "{{tarifaId}}"
+          ],
+          "query": []
+        }
+      }
+    }
+  ]
+}

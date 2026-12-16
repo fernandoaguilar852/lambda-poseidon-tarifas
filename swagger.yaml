@@ -1,0 +1,497 @@
+openapi: 3.0.3
+info:
+  title: Poseidon - API de Tarifas
+  version: 1.0.0
+  description: |
+    Contrato de la Lambda `poseidon-tarifas-prod` (handler `index.handler`), expuesta en la API HTTP
+    `poseidon-api-prod`. Tarifas de flete **pactadas por cliente y ruta** (municipio de origen y de destino), con un valor
+    y una unidad de cobro, **versionadas por vigencia**. Opcionalmente se asocian a una configuración de vehículo
+    (`configuracion`); si no se indica, la tarifa aplica a cualquiera.
+
+    **Sin traslape de vigencias.** Para un mismo **cliente + origen + destino + configuración** no puede haber dos
+    tarifas con vigencias que se solapen (`vigenteHasta = null` significa "sin fin"). Crear o editar una tarifa que
+    traslape con otra responde 409.
+
+    **No hay borrado.** `DELETE` **cierra** la vigencia con la fecha de hoy (hora de Colombia).
+
+    **Cotizar.** `POST /v1/tarifas/cotizar` busca la tarifa vigente de una ruta en una fecha y devuelve su valor, sin
+    escribir nada. Prefiere la tarifa de la configuración pedida y, si no hay, la general (sin configuración).
+
+    **Catálogos.** `origenMunicipio` y `destinoMunicipio` deben existir en el catálogo de municipios y `configuracion`
+    es un alias del catálogo `configuracion_vehiculo`. **Si los catálogos no están cargados, crear una tarifa responde 400.**
+
+    **Autenticación.** Todas las rutas exigen un **ID token** de Cognito (`Authorization: Bearer <token>`), validado
+    por el autorizador JWT de API Gateway; el token debe traer `sub` y `custom:tenant_id`. La empresa se toma **solo**
+    del token. El usuario debe estar registrado y activo.
+
+    **Autorización por rol:** `consulta` < `despachador` < `admin`. Lectura: consulta o superior. Cotizar:
+    despachador o superior. **Crear, editar y cerrar: solo `admin`.**
+
+    **Encabezados obligatorios:** `message-uuid` y `request-app-id`. El `POST /v1/tarifas` exige además `Idempotency-Key`.
+
+    **Formato de respuesta.** Siempre un objeto con `headers`, `messageResponse` y `data` (más `pagination` en el listado) o `errors`.
+  contact:
+    name: Hidrasoft S.A.S. - Equipo de desarrollo
+
+servers:
+  - url: https://5e8cpcgbwl.execute-api.us-east-1.amazonaws.com
+    description: Producción (ambiente RNDC de pruebas)
+
+security:
+  - cognitoIdToken: []
+
+tags:
+  - name: Tarifas
+    description: Tarifas por cliente y ruta, versionadas por vigencia
+  - name: Cotización
+    description: Consulta del valor aplicable a una ruta
+
+paths:
+  /v1/tarifas:
+    get:
+      tags: [Tarifas]
+      summary: Listar tarifas
+      description: |
+        Lista paginada, de la vigencia más reciente a la más antigua (por `vigenteDesde`). **No filtra por estado**:
+        trae tarifas vigentes, futuras y vencidas; use `vigenteEn` para quedarse con las vigentes en una fecha.
+        `pageSize` y `pageNumber` son **obligatorios**. Rol mínimo: `consulta`.
+      operationId: listarTarifas
+      parameters:
+        - $ref: '#/components/parameters/MessageUuid'
+        - $ref: '#/components/parameters/RequestAppId'
+        - name: pageSize
+          in: query
+          required: true
+          description: Registros por página (1 a 200).
+          schema: { type: integer, minimum: 1, maximum: 200, example: 20 }
+        - name: pageNumber
+          in: query
+          required: true
+          description: Número de página, desde 1.
+          schema: { type: integer, minimum: 1, example: 1 }
+        - name: clienteId
+          in: query
+          description: Solo las tarifas de ese cliente.
+          schema: { type: string, format: uuid }
+        - name: origenMunicipio
+          in: query
+          description: Código DANE de 8 dígitos del municipio de origen.
+          schema: { type: string, pattern: '^\d{8}$', example: '11001000' }
+        - name: destinoMunicipio
+          in: query
+          description: Código DANE de 8 dígitos del municipio de destino.
+          schema: { type: string, pattern: '^\d{8}$', example: '05001000' }
+        - name: vigenteEn
+          in: query
+          description: Solo tarifas vigentes en esa fecha (`vigenteDesde <= fecha` y `vigenteHasta` nulo o `>= fecha`).
+          schema: { type: string, format: date, example: '2026-12-16' }
+      responses:
+        '200':
+          description: Página de tarifas.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ListaTarifas' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+    post:
+      tags: [Tarifas]
+      summary: Crear una tarifa
+      description: |
+        Crea una tarifa para un cliente **existente y activo**. Si no se envía `vigenteDesde`, se usa **hoy** (fecha de
+        Colombia). `valorFlete` admite hasta dos decimales. Solo `admin`.
+
+        Falla con 409 si la vigencia **se traslapa** con otra tarifa del mismo cliente, ruta y configuración.
+
+        **Idempotencia.** Reenviar la misma `Idempotency-Key` con el mismo cuerpo devuelve la respuesta original sin
+        crear otra tarifa; la misma clave con una solicitud distinta responde 409.
+      operationId: crearTarifa
+      parameters:
+        - $ref: '#/components/parameters/MessageUuid'
+        - $ref: '#/components/parameters/RequestAppId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CrearTarifa' }
+            example:
+              clienteId: 3f2b6f0e-6a53-4f3a-9e0b-0f6b1f1d8a11
+              origenMunicipio: '11001000'
+              destinoMunicipio: '05001000'
+              valorFlete: 2500000
+              unidadCobro: VIAJE
+              vigenteDesde: '2026-01-01'
+      responses:
+        '201':
+          description: Tarifa creada.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaTarifa' }
+        '400':
+          description: |
+            Datos inválidos (campos faltantes o con formato incorrecto, `valorFlete` negativo o con más de dos decimales,
+            `unidadCobro` fuera de la lista, campos no permitidos), cliente **inactivo**, municipio o configuración que no
+            existen en el catálogo, `vigenteHasta` anterior a `vigenteDesde`, o faltan `Idempotency-Key` /
+            `message-uuid` / `request-app-id`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+              example:
+                headers: { httpStatusCode: 400, httpStatusDesc: BAD_REQUEST, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '400', responseMessage: Solicitud incorrecta, responseDetails: Los datos enviados son inválidos o están mal formateados. }
+                errors: [{ errorCode: '400', errorDetail: 'valorFlete: Invalid number: must be a multiple of 0.01' }]
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404':
+          description: El cliente indicado en `clienteId` no existe.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+              example:
+                headers: { httpStatusCode: 404, httpStatusDesc: NOT_FOUND, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '404', responseMessage: Recurso no encontrado, responseDetails: El recurso solicitado no existe o no está disponible. }
+                errors: [{ errorCode: '404', errorDetail: Cliente no encontrado }]
+        '409':
+          description: La vigencia se traslapa con otra tarifa del mismo cliente, ruta y configuración, o la `Idempotency-Key` ya se usó con una solicitud distinta.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+              example:
+                headers: { httpStatusCode: 409, httpStatusDesc: CONFLICT, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '409', responseMessage: Conflicto de recursos, responseDetails: La operación genera un conflicto con el estado actual del recurso. }
+                errors: [{ errorCode: '409', errorDetail: La vigencia se traslapa con otra tarifa del mismo cliente, ruta y configuración }]
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+  /v1/tarifas/cotizar:
+    post:
+      tags: [Cotización]
+      summary: Cotizar una ruta
+      description: |
+        Devuelve la tarifa **vigente** para un cliente y una ruta en una fecha (por defecto hoy en Colombia). **No
+        escribe nada** y no exige `Idempotency-Key`. Si se envía `configuracion` y existe una tarifa vigente para esa
+        configuración, se usa esa; si no, se usa la tarifa general (sin configuración). Rol mínimo: `despachador`.
+      operationId: cotizarTarifa
+      parameters:
+        - $ref: '#/components/parameters/MessageUuid'
+        - $ref: '#/components/parameters/RequestAppId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Cotizar' }
+            example:
+              clienteId: 3f2b6f0e-6a53-4f3a-9e0b-0f6b1f1d8a11
+              origenMunicipio: '11001000'
+              destinoMunicipio: '05001000'
+              fecha: '2026-12-16'
+      responses:
+        '200':
+          description: Tarifa aplicable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaCotizacion' }
+        '400':
+          description: Datos inválidos (campos faltantes o con formato incorrecto, campos no permitidos) o `configuracion` que no existe en el catálogo.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404':
+          description: No hay una tarifa vigente para esa ruta en esa fecha.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+              example:
+                headers: { httpStatusCode: 404, httpStatusDesc: NOT_FOUND, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '404', responseMessage: Recurso no encontrado, responseDetails: El recurso solicitado no existe o no está disponible. }
+                errors: [{ errorCode: '404', errorDetail: No hay tarifa vigente para esa ruta }]
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+  /v1/tarifas/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdTarifa'
+      - $ref: '#/components/parameters/MessageUuid'
+      - $ref: '#/components/parameters/RequestAppId'
+    get:
+      tags: [Tarifas]
+      summary: Obtener una tarifa
+      description: Devuelve la tarifa (vigente, futura o vencida). Rol mínimo `consulta`.
+      operationId: obtenerTarifa
+      responses:
+        '200':
+          description: Tarifa encontrada.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaTarifa' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+    put:
+      tags: [Tarifas]
+      summary: Editar una tarifa
+      description: |
+        Solo se pueden cambiar `valorFlete`, `unidadCobro` y `vigenteHasta`; **no** el cliente, la ruta, la
+        configuración ni `vigenteDesde`. Todos los campos son opcionales (un cuerpo vacío se acepta y no cambia
+        nada). `vigenteHasta: null` reabre la vigencia (sin fin). Valida de nuevo que no haya traslape. Solo `admin`.
+      operationId: editarTarifa
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EditarTarifa' }
+            example:
+              valorFlete: 2800000
+      responses:
+        '200':
+          description: Tarifa actualizada.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaTarifa' }
+        '400':
+          description: Datos inválidos, campos no permitidos (incluye `clienteId`, municipios y `vigenteDesde`) o `vigenteHasta` anterior a `vigenteDesde`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '409':
+          description: La nueva vigencia se traslapa con otra tarifa del mismo cliente, ruta y configuración.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+    delete:
+      tags: [Tarifas]
+      summary: Cerrar la vigencia de una tarifa
+      description: |
+        **No borra.** Pone `vigenteHasta` en la fecha de hoy (Colombia). Si la vigencia ya estaba cerrada
+        (`vigenteHasta` hoy o antes) devuelve la tarifa sin cambios. Si la vigencia **aún no inicia** (`vigenteDesde`
+        posterior a hoy) responde 409. Solo `admin`.
+      operationId: cerrarTarifa
+      responses:
+        '200':
+          description: Tarifa con la vigencia cerrada (o tal como estaba, si ya estaba cerrada).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaTarifa' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '409':
+          description: La vigencia aún no inicia; no se puede cerrar con la fecha de hoy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+              example:
+                headers: { httpStatusCode: 409, httpStatusDesc: CONFLICT, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '409', responseMessage: Conflicto de recursos, responseDetails: La operación genera un conflicto con el estado actual del recurso. }
+                errors: [{ errorCode: '409', errorDetail: 'La vigencia aún no inicia; no se puede cerrar con fecha de hoy' }]
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+components:
+  securitySchemes:
+    cognitoIdToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: ID token de Cognito (pool `us-east-1_YJdKEkmQ2`) con `sub` y `custom:tenant_id`. No usar access token.
+
+  parameters:
+    MessageUuid:
+      name: message-uuid
+      in: header
+      required: true
+      description: Identificador de la solicitud. Se devuelve en `headers.messageUuid` de la respuesta.
+      schema: { type: string, example: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101 }
+    RequestAppId:
+      name: request-app-id
+      in: header
+      required: true
+      description: Identificador de la aplicación que llama. Se devuelve en `headers.requestAppId`.
+      schema: { type: string, example: poseidon-front }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Clave única por operación (máx. 100 caracteres). Reutilizarla solo para reintentar la misma operación.
+      schema: { type: string, maxLength: 100, example: crear-tarifa-001 }
+    IdTarifa:
+      name: id
+      in: path
+      required: true
+      description: UUID de la tarifa. Un id mal formado se responde igual que uno inexistente (404).
+      schema: { type: string, format: uuid }
+
+  schemas:
+    UnidadCobro:
+      type: string
+      enum: [VIAJE, CAJA, KILOGRAMO]
+      description: Unidad sobre la que se cobra el flete.
+
+    Municipio:
+      type: string
+      pattern: '^\d{8}$'
+      description: Código DANE de 8 dígitos; debe existir en el catálogo de municipios.
+      example: '11001000'
+
+    CrearTarifa:
+      type: object
+      additionalProperties: false
+      required: [clienteId, origenMunicipio, destinoMunicipio, valorFlete, unidadCobro]
+      properties:
+        clienteId: { type: string, format: uuid, description: Cliente de la tarifa (debe existir y estar activo). }
+        origenMunicipio: { $ref: '#/components/schemas/Municipio' }
+        destinoMunicipio: { $ref: '#/components/schemas/Municipio' }
+        configuracion: { type: string, nullable: true, minLength: 1, maxLength: 200, description: 'Alias del catálogo `configuracion_vehiculo`. `null` o ausente = aplica a cualquier configuración.' }
+        valorFlete: { type: number, minimum: 0, maximum: 999999999999, multipleOf: 0.01, description: Valor del flete (hasta dos decimales). }
+        unidadCobro: { $ref: '#/components/schemas/UnidadCobro' }
+        vigenteDesde: { type: string, format: date, description: Inicio de la vigencia (AAAA-MM-DD). Si se omite, hoy en Colombia. }
+        vigenteHasta: { type: string, format: date, nullable: true, description: 'Fin de la vigencia; `null` o ausente = sin fin. No puede ser anterior a `vigenteDesde`.' }
+
+    EditarTarifa:
+      type: object
+      additionalProperties: false
+      description: Todos los campos son opcionales. No admite cliente, municipios, configuración ni `vigenteDesde`.
+      properties:
+        valorFlete: { type: number, minimum: 0, maximum: 999999999999, multipleOf: 0.01 }
+        unidadCobro: { $ref: '#/components/schemas/UnidadCobro' }
+        vigenteHasta: { type: string, format: date, nullable: true, description: '`null` reabre la vigencia (sin fin).' }
+
+    Cotizar:
+      type: object
+      additionalProperties: false
+      required: [clienteId, origenMunicipio, destinoMunicipio]
+      properties:
+        clienteId: { type: string, format: uuid }
+        origenMunicipio: { $ref: '#/components/schemas/Municipio' }
+        destinoMunicipio: { $ref: '#/components/schemas/Municipio' }
+        configuracion: { type: string, nullable: true, minLength: 1, maxLength: 200, description: 'Alias del catálogo `configuracion_vehiculo`. Si se omite, solo se considera la tarifa general.' }
+        fecha: { type: string, format: date, description: Fecha para la que se cotiza. Si se omite, hoy en Colombia. }
+
+    Tarifa:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        clienteId: { type: string, format: uuid }
+        origenMunicipio: { type: string, description: Código DANE de 8 dígitos. }
+        destinoMunicipio: { type: string, description: Código DANE de 8 dígitos. }
+        configuracion: { type: string, nullable: true, description: Alias de la configuración de vehículo; `null` = cualquiera. }
+        valorFlete: { type: number }
+        unidadCobro: { $ref: '#/components/schemas/UnidadCobro' }
+        vigenteDesde: { type: string, format: date }
+        vigenteHasta: { type: string, format: date, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    Cotizacion:
+      type: object
+      properties:
+        tarifaId: { type: string, format: uuid, description: Tarifa aplicada. }
+        valorFlete: { type: number }
+        unidadCobro: { $ref: '#/components/schemas/UnidadCobro' }
+        vigenteDesde: { type: string, format: date }
+        vigenteHasta: { type: string, format: date, nullable: true }
+
+    EncabezadoRespuesta:
+      type: object
+      properties:
+        httpStatusCode: { type: integer, example: 200 }
+        httpStatusDesc: { type: string, example: OK }
+        messageUuid: { type: string, description: Eco del encabezado `message-uuid`. }
+        requestAppId: { type: string, description: Eco del encabezado `request-app-id`. }
+        requestDatetime: { type: string, format: date-time }
+
+    MensajeRespuesta:
+      type: object
+      properties:
+        responseCode: { type: string, example: '200' }
+        responseMessage: { type: string, example: Operación exitosa }
+        responseDetails: { type: string, example: La solicitud se procesó correctamente. }
+
+    Paginacion:
+      type: object
+      properties:
+        totalElement: { type: integer, description: Total de registros que cumplen el filtro. }
+        pageSize: { type: integer }
+        pageNumber: { type: integer }
+        hasMoreElements: { type: boolean }
+
+    ListaTarifas:
+      type: object
+      properties:
+        headers: { $ref: '#/components/schemas/EncabezadoRespuesta' }
+        messageResponse: { $ref: '#/components/schemas/MensajeRespuesta' }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Tarifa' }
+        pagination: { $ref: '#/components/schemas/Paginacion' }
+
+    RespuestaTarifa:
+      type: object
+      properties:
+        headers: { $ref: '#/components/schemas/EncabezadoRespuesta' }
+        messageResponse: { $ref: '#/components/schemas/MensajeRespuesta' }
+        data: { $ref: '#/components/schemas/Tarifa' }
+
+    RespuestaCotizacion:
+      type: object
+      properties:
+        headers: { $ref: '#/components/schemas/EncabezadoRespuesta' }
+        messageResponse: { $ref: '#/components/schemas/MensajeRespuesta' }
+        data: { $ref: '#/components/schemas/Cotizacion' }
+
+    ErrorItem:
+      type: object
+      properties:
+        errorCode: { type: string, example: '400' }
+        errorDetail: { type: string, description: 'Mensaje legible. En validación incluye el campo, ej. `unidadCobro: Invalid option`; con varios campos inválidos viene un elemento por error.' }
+
+    RespuestaError:
+      type: object
+      properties:
+        headers: { $ref: '#/components/schemas/EncabezadoRespuesta' }
+        messageResponse: { $ref: '#/components/schemas/MensajeRespuesta' }
+        errors:
+          type: array
+          items: { $ref: '#/components/schemas/ErrorItem' }
+
+  responses:
+    SolicitudInvalida:
+      description: Parámetros inválidos (por ejemplo falta `pageSize`/`pageNumber`, municipio o fecha mal formados) o faltan los encabezados `message-uuid` / `request-app-id`.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+    NoAutenticado:
+      description: Token ausente, vencido o sin `custom:tenant_id` (API Gateway responde `{"message":"Unauthorized"}` si el JWT es inválido).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+    Prohibido:
+      description: El usuario no está registrado o está inactivo, o su rol no alcanza para la operación (crear, editar y cerrar exigen `admin`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+    NoEncontrado:
+      description: La tarifa no existe (o el id está mal formado).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+          example:
+            headers: { httpStatusCode: 404, httpStatusDesc: NOT_FOUND, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+            messageResponse: { responseCode: '404', responseMessage: Recurso no encontrado, responseDetails: El recurso solicitado no existe o no está disponible. }
+            errors: [{ errorCode: '404', errorDetail: Tarifa no encontrado }]
+    ErrorInterno:
+      description: Error inesperado. El detalle no se expone al cliente (revisar CloudWatch con el `messageUuid`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
