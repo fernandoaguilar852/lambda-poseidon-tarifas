@@ -162,7 +162,7 @@ paths:
               example:
                 headers: { httpStatusCode: 409, httpStatusDesc: CONFLICT, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
                 messageResponse: { responseCode: '409', responseMessage: Conflicto de recursos, responseDetails: La operación genera un conflicto con el estado actual del recurso. }
-                errors: [{ errorCode: '409', errorDetail: La vigencia se traslapa con otra tarifa del mismo cliente, ruta y configuración }]
+                errors: [{ errorCode: '409', errorDetail: 'La vigencia se traslapa con otra tarifa del mismo cliente, ruta y configuración' }]
         '500': { $ref: '#/components/responses/ErrorInterno' }
 
   /v1/tarifas/cotizar:
@@ -355,7 +355,7 @@ components:
         configuracion: { type: string, nullable: true, minLength: 1, maxLength: 200, description: 'Alias del catálogo `configuracion_vehiculo`. `null` o ausente = aplica a cualquier configuración.' }
         valorFlete: { type: number, minimum: 0, maximum: 999999999999, multipleOf: 0.01, description: Valor del flete (hasta dos decimales). }
         unidadCobro: { $ref: '#/components/schemas/UnidadCobro' }
-        vigenteDesde: { type: string, format: date, description: Inicio de la vigencia (AAAA-MM-DD). Si se omite, hoy en Colombia. }
+        vigenteDesde: { type: string, format: date, description: 'Inicio de la vigencia (AAAA-MM-DD). Si se omite, hoy en Colombia.' }
         vigenteHasta: { type: string, format: date, nullable: true, description: 'Fin de la vigencia; `null` o ausente = sin fin. No puede ser anterior a `vigenteDesde`.' }
 
     EditarTarifa:
@@ -376,7 +376,7 @@ components:
         origenMunicipio: { $ref: '#/components/schemas/Municipio' }
         destinoMunicipio: { $ref: '#/components/schemas/Municipio' }
         configuracion: { type: string, nullable: true, minLength: 1, maxLength: 200, description: 'Alias del catálogo `configuracion_vehiculo`. Si se omite, solo se considera la tarifa general.' }
-        fecha: { type: string, format: date, description: Fecha para la que se cotiza. Si se omite, hoy en Colombia. }
+        fecha: { type: string, format: date, description: 'Fecha para la que se cotiza. Si se omite, hoy en Colombia.' }
 
     Tarifa:
       type: object
